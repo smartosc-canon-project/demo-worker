@@ -6,9 +6,9 @@ def render(order: dict) -> dict | None:
     """Builds the message for the order's current status. Returns None when that status has no message."""
     short_id = order["id"][:8]
     status = order["status"]
-    total = format_vnd(order["total"])
 
     if status == "Paid":
+        total = format_vnd(order["total"])
         subject = f"Order {short_id} confirmed"
         body = f"We received your payment of {total}. Your order is being prepared."
     elif status == "Cancelled":

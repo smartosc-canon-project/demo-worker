@@ -1,8 +1,14 @@
+import json
+import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest.mock import patch
 
+from notify_worker.__main__ import main
 from notify_worker.client import ApiError
 from notify_worker.jobs import expire_pending_orders, parse_timestamp, send_notifications
+from notify_worker.outbox import Outbox
 from notify_worker.templates import format_vnd, render
 
 NOW = datetime(2026, 11, 23, 12, 0, tzinfo=timezone.utc)
@@ -74,7 +80,31 @@ class JobsTest(unittest.TestCase):
     def test_render(self):
         self.assertEqual(render(order("33333333-cccc", "Expired"))["subject"], "Order 33333333 expired")
         self.assertIsNone(render(order("44444444-dddd", "Pending")))
+        self.assertIsNone(render({"id": "55555555-eeee", "status": "Pending"}))
         self.assertEqual(format_vnd(1250000), "1.250.000 VND")
+
+    def test_parse_timestamp_converts_non_utc_offset(self):
+        parsed = parse_timestamp("2026-11-23T18:00:00.1234567+07:00")
+        self.assertEqual(parsed, datetime(2026, 11, 23, 11, 0, 0, 123456, tzinfo=timezone.utc))
+
+    def test_outbox_creates_missing_parent_directory(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "nested" / "dir" / "outbox.jsonl"
+            Outbox(str(path)).send({"orderId": "11111111-aaaa", "status": "Paid"})
+            lines = path.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(lines), 1)
+            payload = json.loads(lines[0])
+            self.assertEqual(payload["orderId"], "11111111-aaaa")
+            self.assertIn("sentAt", payload)
+
+    def test_cli_once_exits_nonzero_on_cycle_failure(self):
+        with (
+            patch("sys.argv", ["notify_worker", "--once"]),
+            patch("notify_worker.__main__.run_once", side_effect=RuntimeError("boom")),
+        ):
+            with self.assertRaises(SystemExit) as ctx:
+                main()
+            self.assertEqual(ctx.exception.code, 1)
 
 
 if __name__ == "__main__":
