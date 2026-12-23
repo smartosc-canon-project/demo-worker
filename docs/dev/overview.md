@@ -4,48 +4,77 @@ repo: "demo-worker"
 status: "draft"
 owner: "dev-lead@shoplite.local"
 template: "dev/solution-overview@1.0.0"
-source_hash: "7f7eb33"
+source_hash: "sha256:v1:f65569dec11d2c8bbfc065dd95d141d4b648a47defb803583950ef9afd1e242c"
 sources:
+  - "notify_worker/__init__.py:1"
   - "notify_worker/__main__.py:14"
+  - "notify_worker/__main__.py:15"
+  - "notify_worker/__main__.py:19"
   - "notify_worker/__main__.py:26"
+  - "notify_worker/__main__.py:30"
+  - "notify_worker/__main__.py:33"
+  - "notify_worker/client.py:8"
   - "notify_worker/client.py:17"
+  - "notify_worker/client.py:20"
+  - "notify_worker/client.py:29"
+  - "notify_worker/client.py:35"
   - "notify_worker/client.py:37"
+  - "notify_worker/client.py:48"
+  - "notify_worker/client.py:60"
+  - "notify_worker/config.py:5"
   - "notify_worker/config.py:6"
+  - "notify_worker/config.py:16"
+  - "notify_worker/jobs.py:11"
   - "notify_worker/jobs.py:18"
+  - "notify_worker/jobs.py:27"
   - "notify_worker/jobs.py:35"
+  - "notify_worker/jobs.py:40"
   - "notify_worker/jobs.py:48"
   - "notify_worker/outbox.py:5"
+  - "notify_worker/outbox.py:11"
+  - "notify_worker/templates.py:1"
   - "notify_worker/templates.py:5"
+  - "tests/test_jobs.py:48"
 ---
 
 # Notify Worker Solution Overview
 
 ## Purpose & Scope
-Notify Worker (`notify-worker`) is a Python background polling daemon for ShopLite. On each polling cycle it expires unpaid `Pending` orders that have exceeded the 30-minute payment window, fetches orders with unnotified status transitions from `demo-api`, renders VND-formatted email messages, appends them to a local UTF-8 JSONL outbox file, and acknowledges delivery back to `demo-api`. It does not expose HTTP endpoints or connect to an external SMTP provider yet.
+Notify Worker (`notify-worker`, Python package `notify_worker` in repo `demo-worker`) is a Python 3.11+ standard-library background polling CLI for ShopLite. Running either continuously (default every `15` seconds via `POLL_SECONDS`) or for a single cycle (`--once`), each cycle first expires unpaid `Pending` orders in `demo-api` (`orders-api`) whose age meets or exceeds `PENDING_TTL_MINUTES` (default `30` minutes), then polls unnotified status transitions, renders `VND`-formatted email messages for `Paid`, `Cancelled`, and `Expired` orders, appends them to a local UTF-8 JSONL `Notification Outbox` (`OUTBOX_PATH`, default `outbox.jsonl`), and acknowledges delivery via `POST /api/orders/{id}/notified`. It exposes no HTTP endpoints or `/health` probe, maintains no database of its own, and does not yet integrate with an external SMTP or transactional email provider (planned feature `4.3`).
 
 ## Architecture
 ```mermaid
 flowchart TD
-  Worker[demo-worker Notify Worker] -->|GET/POST /api/orders/*| Api[demo-api Orders API]
-  Worker -->|Append UTF-8 JSONL| Outbox[(local-jsonl-outbox outbox.jsonl)]
+  CLI["notify_worker.__main__ (CLI loop / --once)"] --> Cfg["config.Config (env vars)"]
+  CLI --> Jobs["jobs.run_once (expire -> notify)"]
+  Jobs --> Client["client.OrdersClient (urllib, retries)"]
+  Jobs --> Templates["templates.render & format_vnd"]
+  Jobs --> OutboxMod["outbox.Outbox"]
+  Client -->|"GET/POST /api/orders/*"| Api["demo-api (orders-api)"]
+  OutboxMod -->|"Append UTF-8 JSONL"| OutboxFile[("local-jsonl-outbox (outbox.jsonl)")]
 ```
 
 ## Technology Stack
 | Layer | Technology | Purpose | Source |
 | --- | --- | --- | --- |
-| Runtime | Python 3.11+ (stdlib only) | Runs the polling CLI with zero third-party dependencies | notify_worker/__main__.py:14 |
-| HTTP Client | `urllib.request` (`OrdersClient`) | Calls `demo-api` with 10s timeout and linear-backoff retries | notify_worker/client.py:17 |
-| Output Sink | Local UTF-8 JSONL file (`Outbox`) | Appends rendered customer emails to `outbox.jsonl` | notify_worker/outbox.py:5 |
+| Runtime | Python 3.11+ (stdlib only) | Runs the background polling CLI with zero third-party packages | notify_worker/__main__.py:14 |
+| CLI & Logging | `argparse`, `logging` | Parses `--once` flag and emits `INFO`/exception logs via `logging.basicConfig` | notify_worker/__main__.py:15 |
+| Configuration | `dataclasses`, `os.environ` (`Config`) | Loads immutable env-var configuration (`ORDERS_API_URL`, `POLL_SECONDS`, `PENDING_TTL_MINUTES`, `OUTBOX_PATH`, `HTTP_RETRIES`) | notify_worker/config.py:5 |
+| HTTP Client | `urllib.request`, `urllib.error` (`OrdersClient`) | Calls `demo-api` REST endpoints with 10s timeout, JSON error parsing (`ApiError`), and linear-backoff retries | notify_worker/client.py:17 |
+| Output Sink | `json`, file I/O (`Outbox`) | Appends UTC-timestamped UTF-8 JSONL notification records to `OUTBOX_PATH` | notify_worker/outbox.py:5 |
+| Unit Tests | `unittest` (`JobsTest`) | Verifies timestamp parsing, TTL expiration, HTTP 409 skipping, notification delivery, and template rendering | tests/test_jobs.py:48 |
 
 ## Module Inventory
 | Module | Path | Responsibility |
 | --- | --- | --- |
-| CLI Entrypoint | notify_worker/__main__.py | Parses `--once`, loads config, and runs the fault-tolerant polling loop |
-| Jobs | notify_worker/jobs.py | Orchestrates `expire_pending_orders`, `send_notifications`, and `run_once` |
-| HTTP Client | notify_worker/client.py | Wraps `demo-api` endpoints with 5xx/network retries and `ApiError` parsing |
-| Templates | notify_worker/templates.py | Renders VND-formatted email subjects and bodies for `Paid`, `Cancelled`, and `Expired` |
-| Outbox | notify_worker/outbox.py | Appends timestamped JSON notification records to `OUTBOX_PATH` |
-| Config | notify_worker/config.py | Reads `ORDERS_API_URL`, `POLL_SECONDS`, `PENDING_TTL_MINUTES`, `OUTBOX_PATH`, and `HTTP_RETRIES` |
+| Package Root | notify_worker/__init__.py | Declares the `notify_worker` package docstring |
+| CLI Entrypoint | notify_worker/__main__.py | Parses `--once`, configures logging and dependencies, and runs the fault-tolerant polling loop |
+| Configuration | notify_worker/config.py | Defines frozen `Config` dataclass and `from_env()` defaults for all 5 environment variables |
+| HTTP Client | notify_worker/client.py | Implements `ApiError` and `OrdersClient` for `demo-api` endpoints with 5xx/network retries and fail-fast 4xx handling |
+| Job Orchestration | notify_worker/jobs.py | Implements `parse_timestamp`, `expire_pending_orders`, `send_notifications`, and `run_once` (`expire` before `notify`) |
+| Email Templates | notify_worker/templates.py | Implements `format_vnd` and `render` for `Paid`, `Cancelled` (with conditional `refundDue` SLA), and `Expired` statuses |
+| Notification Outbox | notify_worker/outbox.py | Implements `Outbox.send` to append `sentAt`-stamped UTF-8 JSON lines to `OUTBOX_PATH` |
+| Unit Tests | tests/test_jobs.py | Exercises `parse_timestamp`, `expire_pending_orders`, `send_notifications`, `render`, and `format_vnd` with in-memory fakes |
 
 ## External Integrations
 | System | Protocol | Direction | Source |
@@ -54,4 +83,7 @@ flowchart TD
 | local-jsonl-outbox | File I/O (UTF-8 JSONL) | Outbound | notify_worker/outbox.py:5 |
 
 ## Security & Cross-Cutting Concerns
-`OrdersClient._request` retries network failures and HTTP 5xx errors with linear backoff (`backoff_seconds * attempt`) while failing fast on 4xx responses (`notify_worker/client.py:37`). The main loop catches and logs cycle exceptions so a transient outage never terminates the worker (`notify_worker/__main__.py:26`). No credentials or API keys are currently configured for `demo-api` calls.
+- **Configuration & Defaults**: `Config.from_env` reads `ORDERS_API_URL` (`http://localhost:5080`, trailing `/` stripped), `POLL_SECONDS` (`15`), `PENDING_TTL_MINUTES` (`30`), `OUTBOX_PATH` (`outbox.jsonl`), and `HTTP_RETRIES` (`3`) (`notify_worker/config.py:16`). Integer values are converted without bounds validation (setting `HTTP_RETRIES <= 0` bypasses the request loop and raises `AssertionError` at `notify_worker/client.py:60`). Request `timeout=10` seconds and `backoff_seconds=1.0` are hardcoded in `OrdersClient` (`notify_worker/client.py:20`, `notify_worker/client.py:48`).
+- **HTTP Resilience & Error Handling**: `OrdersClient._request` fails fast without retries on HTTP `< 500` responses (4xx) and retries HTTP `5xx`, `URLError`, and `TimeoutError` up to `retries` total attempts (default `3`) with linear sleep `backoff_seconds * attempt` (`1.0s`, then `2.0s`) (`notify_worker/client.py:37`). `expire_pending_orders` logs and skips HTTP `409` conflicts while propagating all other errors (`notify_worker/jobs.py:27`). `main()` catches cycle-level `Exception` errors and logs tracebacks so transient outages do not stop continuous polling; in `--once` mode, a caught cycle exception still exits with status `0` (`notify_worker/__main__.py:26`, `notify_worker/__main__.py:30`, `notify_worker/__main__.py:33`).
+- **Delivery Semantics & Outbox File I/O**: `send_notifications` writes each rendered message to `Outbox` before calling `mark_notified` (`notify_worker/jobs.py:40`), yielding at-least-once delivery if acknowledgment fails. `Outbox.send` opens `OUTBOX_PATH` directly in UTF-8 append mode (`ensure_ascii=False`) without creating missing parent directories, file locking, or log rotation (`notify_worker/outbox.py:11`).
+- **Authentication, Input Handling & Observability**: Requests to `demo-api` carry only `Accept: application/json` with no authentication headers, API keys, or custom TLS verification (`notify_worker/client.py:37`). While `list_orders` URL-encodes the `status` query parameter, `expire` and `mark_notified` interpolate `order_id` directly into URL paths without quoting (`notify_worker/client.py:29`, `notify_worker/client.py:35`). Logging uses Python's standard `logging` module at `INFO` level (`notify_worker/__main__.py:19`); no `/health` endpoint, metrics exporter, or `SIGTERM` graceful-shutdown handler is present in code.
