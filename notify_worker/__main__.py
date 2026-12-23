@@ -30,6 +30,8 @@ def main() -> None:
         except Exception:
             # One failed cycle must not stop the worker; the next cycle retries.
             log.exception("cycle failed")
+            if args.once:
+                raise SystemExit(1)
         if args.once:
             break
         time.sleep(config.poll_seconds)

@@ -9,10 +9,11 @@ log = logging.getLogger(__name__)
 
 
 def parse_timestamp(value: str) -> datetime:
-    """Parses the timestamps orders-api sends: UTC, up to 7 fractional digits, with or without 'Z'."""
+    """Parses the timestamps orders-api sends: UTC or offset-aware ISO-8601, up to 7 fractional digits."""
     value = value.rstrip("Z")
     value = re.sub(r"(\.\d{6})\d+", r"\1", value)
-    return datetime.fromisoformat(value).replace(tzinfo=timezone.utc)
+    dt = datetime.fromisoformat(value)
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
 
 
 def expire_pending_orders(client, now: datetime, ttl: timedelta) -> int:
